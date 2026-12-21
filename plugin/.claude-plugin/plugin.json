@@ -1,0 +1,6 @@
+{
+  "name": "wp-sandbox",
+  "version": "0.1.0",
+  "description": "Throwaway public WordPress sites for plugin testing: the wp-sandbox MCP server plus skills for loading a local plugin zip and testing it across WordPress/PHP versions.",
+  "author": { "name": "Keenan Kaufman" }
+}

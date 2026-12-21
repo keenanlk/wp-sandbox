@@ -1,0 +1,9 @@
+node_modules/
+dist/
+.env
+*.log
+.DS_Store
+claude-plugin/
+compose.override.yaml
+dns.env
+.env.bak-*

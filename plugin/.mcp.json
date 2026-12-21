@@ -1,0 +1,9 @@
+{
+  "wp-sandbox": {
+    "type": "http",
+    "url": "${WP_SANDBOX_URL}/mcp",
+    "headers": {
+      "Authorization": "Bearer ${WP_SANDBOX_TOKEN}"
+    }
+  }
+}

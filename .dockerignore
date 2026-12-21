@@ -1,0 +1,11 @@
+node_modules
+dist
+.env
+.env.*
+!.env.example
+*.log
+.DS_Store
+claude-plugin
+compose.override.yaml
+dns.env
+.git

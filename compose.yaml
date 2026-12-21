@@ -1,0 +1,96 @@
+# wp-sandbox: throwaway WordPress sites, created and destroyed over MCP.
+#
+#   manager  -> MCP + plugin uploads on $MCP_PUBLISH (default 127.0.0.1:8102), bearer token
+#   traefik  -> routes <slug>.$BASE_DOMAIN to each site container
+#   mariadb  -> one shared server, a database + user per site
+#
+# This file alone is INGRESS=proxy (or npm): Traefik speaks plain http on
+# $HTTP_PUBLISH and something in front of it terminates TLS. For Traefik to
+# get certificates itself, add a mode file via COMPOSE_FILE in .env:
+#   COMPOSE_FILE=compose.yaml:compose.direct.yaml     # INGRESS=direct
+#   COMPOSE_FILE=compose.yaml:compose.wildcard.yaml   # INGRESS=wildcard
+# ./setup.sh writes all of this for you.
+#
+# Site containers are created by the manager at runtime, not listed here. They
+# all join the wp-sandbox network and carry the label wp-sandbox.managed=true.
+#
+# MariaDB and uploads use NAMED volumes. Sites are disposable; nothing here
+# needs backing up.
+
+name: wp-sandbox
+
+services:
+  manager:
+    image: ${WP_SANDBOX_IMAGE:-ghcr.io/keenanlk/wp-sandbox:latest}
+    container_name: wp-sandbox
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DB_HOST: mariadb
+      SITE_NETWORK: wp-sandbox
+    # The host's docker group id (getent group docker), so the unprivileged
+    # manager can use the socket. Socket access is root-equivalent on the host:
+    # the bearer token in front of /mcp is what keeps it yours.
+    group_add:
+      - "${DOCKER_GID:?set DOCKER_GID in .env (getent group docker | cut -d: -f3), or run ./setup.sh}"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      # Uploaded plugin zips. Also mounted read-only at /uploads into each
+      # wp-cli container (by name, so it must stay wp-sandbox-uploads).
+      - uploads:/data/uploads
+    ports:
+      - "${MCP_PUBLISH:-127.0.0.1:8102}:8080"
+    networks: [wp-sandbox]
+    depends_on:
+      mariadb:
+        condition: service_healthy
+
+  mariadb:
+    image: mariadb:11.4
+    container_name: wp-sandbox-db
+    restart: unless-stopped
+    environment:
+      MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set DB_ROOT_PASSWORD in .env, or run ./setup.sh}
+    volumes:
+      - mariadb:/var/lib/mysql
+    networks: [wp-sandbox]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 20s
+
+  traefik:
+    image: traefik:v3.6
+    container_name: wp-sandbox-traefik
+    restart: unless-stopped
+    # Static config is environment-only (Traefik reads one source), so the mode
+    # files can add to it: compose merges environment maps across files.
+    environment:
+      TRAEFIK_PROVIDERS_DOCKER: "true"
+      TRAEFIK_PROVIDERS_DOCKER_EXPOSEDBYDEFAULT: "false"
+      TRAEFIK_PROVIDERS_DOCKER_NETWORK: wp-sandbox
+      # Only ever route what this stack created: site containers, and the
+      # manager itself in the TLS modes.
+      TRAEFIK_PROVIDERS_DOCKER_CONSTRAINTS: "Label(`wp-sandbox.managed`,`true`) || Label(`wp-sandbox.ingress`,`true`)"
+      TRAEFIK_ENTRYPOINTS_WEB_ADDRESS: ":80"
+      # In proxy/npm mode the proxy in front terminates TLS and sets
+      # X-Forwarded-Proto; trust private ranges so WordPress sees https.
+      TRAEFIK_ENTRYPOINTS_WEB_FORWARDEDHEADERS_TRUSTEDIPS: "127.0.0.1/32,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10"
+      TRAEFIK_LOG_LEVEL: WARN
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    ports:
+      - "${HTTP_PUBLISH:-80}:80"
+    networks: [wp-sandbox]
+
+networks:
+  wp-sandbox:
+    name: wp-sandbox
+
+volumes:
+  mariadb:
+  uploads:
+    name: wp-sandbox-uploads

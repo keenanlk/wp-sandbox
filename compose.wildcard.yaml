@@ -1,0 +1,45 @@
+# INGRESS=wildcard: Traefik owns :443 with one certificate for BASE_DOMAIN and
+# *.BASE_DOMAIN, issued over DNS-01. No per-site certificates, so no Let's
+# Encrypt rate limits, and new sites are on https instantly. Needs:
+#   - DNS: BASE_DOMAIN and *.BASE_DOMAIN pointing at this host
+#   - port 443 reachable (80 only redirects to https)
+#   - a DNS provider Traefik supports, named in DNS_PROVIDER, with its API
+#     credentials in dns.env, e.g. for Cloudflare:
+#       DNS_PROVIDER=cloudflare             (in .env)
+#       CF_DNS_API_TOKEN=...                (in dns.env, Zone:DNS:Edit)
+#     Provider names and variables: https://go-acme.github.io/lego/dns/
+# The manager (MCP + uploads) is published at https://BASE_DOMAIN.
+#
+# Use with: COMPOSE_FILE=compose.yaml:compose.wildcard.yaml
+
+services:
+  traefik:
+    env_file:
+      - dns.env
+    environment:
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_ADDRESS: ":443"
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_TO: websecure
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_SCHEME: https
+      TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_EMAIL: ${ACME_EMAIL:-}
+      TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_STORAGE: /acme/acme.json
+      TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_CASERVER: ${ACME_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
+      TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_DNSCHALLENGE_PROVIDER: ${DNS_PROVIDER:?set DNS_PROVIDER in .env for INGRESS=wildcard}
+    volumes:
+      - acme:/acme
+    ports:
+      - "${HTTPS_PUBLISH:-443}:443"
+
+  manager:
+    labels:
+      wp-sandbox.ingress: "true"
+      traefik.enable: "true"
+      traefik.docker.network: wp-sandbox
+      traefik.http.routers.wp-sandbox-manager.rule: Host(`${BASE_DOMAIN}`)
+      traefik.http.routers.wp-sandbox-manager.entrypoints: websecure
+      traefik.http.routers.wp-sandbox-manager.tls.certresolver: le
+      traefik.http.routers.wp-sandbox-manager.tls.domains[0].main: ${BASE_DOMAIN}
+      traefik.http.routers.wp-sandbox-manager.tls.domains[0].sans: "*.${BASE_DOMAIN}"
+      traefik.http.services.wp-sandbox-manager.loadbalancer.server.port: "8080"
+
+volumes:
+  acme:

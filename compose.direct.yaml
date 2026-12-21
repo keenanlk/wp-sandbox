@@ -1,0 +1,38 @@
+# INGRESS=direct: Traefik owns :80 and :443 and gets a Let's Encrypt
+# certificate per site over HTTP-01. Needs:
+#   - DNS: BASE_DOMAIN and *.BASE_DOMAIN pointing at this host
+#   - ports 80 and 443 reachable from the internet
+# The manager (MCP + uploads) is published at https://BASE_DOMAIN.
+#
+# Use with: COMPOSE_FILE=compose.yaml:compose.direct.yaml
+# Let's Encrypt allows 50 new certificates per registered domain per week, so
+# a busy sandbox is better off with compose.wildcard.yaml.
+
+services:
+  traefik:
+    environment:
+      TRAEFIK_ENTRYPOINTS_WEBSECURE_ADDRESS: ":443"
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_TO: websecure
+      TRAEFIK_ENTRYPOINTS_WEB_HTTP_REDIRECTIONS_ENTRYPOINT_SCHEME: https
+      TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_EMAIL: ${ACME_EMAIL:-}
+      TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_STORAGE: /acme/acme.json
+      # Let's Encrypt staging while you test: https://acme-staging-v02.api.letsencrypt.org/directory
+      TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_CASERVER: ${ACME_CA_SERVER:-https://acme-v02.api.letsencrypt.org/directory}
+      TRAEFIK_CERTIFICATESRESOLVERS_LE_ACME_HTTPCHALLENGE_ENTRYPOINT: web
+    volumes:
+      - acme:/acme
+    ports:
+      - "${HTTPS_PUBLISH:-443}:443"
+
+  manager:
+    labels:
+      wp-sandbox.ingress: "true"
+      traefik.enable: "true"
+      traefik.docker.network: wp-sandbox
+      traefik.http.routers.wp-sandbox-manager.rule: Host(`${BASE_DOMAIN}`)
+      traefik.http.routers.wp-sandbox-manager.entrypoints: websecure
+      traefik.http.routers.wp-sandbox-manager.tls.certresolver: le
+      traefik.http.services.wp-sandbox-manager.loadbalancer.server.port: "8080"
+
+volumes:
+  acme:
