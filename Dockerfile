@@ -16,6 +16,10 @@ COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
 
+# firewall.sh runs from this same image as the "firewall" service.
+RUN apk add --no-cache iptables iptables-legacy
+COPY firewall.sh ./
+
 ENV NODE_ENV=production PORT=8080
 
 # Unprivileged, but in the host's docker group (group_add in compose.yaml) so it

@@ -3,6 +3,7 @@
 #   manager  -> MCP + plugin uploads on $MCP_PUBLISH (default 127.0.0.1:8102), bearer token
 #   traefik  -> routes <slug>.$BASE_DOMAIN to each site container
 #   mariadb  -> one shared server, a database + user per site
+#   firewall -> keeps sites off the host, your LAN and each other
 #
 # This file alone is INGRESS=proxy (or npm): Traefik speaks plain http on
 # $HTTP_PUBLISH and something in front of it terminates TLS. For Traefik to
@@ -12,7 +13,7 @@
 # ./setup.sh writes all of this for you.
 #
 # Site containers are created by the manager at runtime, not listed here. They
-# all join the wp-sandbox network and carry the label wp-sandbox.managed=true.
+# all join the wp-sandbox-sites network and carry the label wp-sandbox.managed=true.
 #
 # MariaDB and uploads use NAMED volumes. Sites are disposable; nothing here
 # needs backing up.
@@ -28,7 +29,8 @@ services:
       - .env
     environment:
       DB_HOST: mariadb
-      SITE_NETWORK: wp-sandbox
+      SITE_NETWORK: wp-sandbox-sites
+      TRAEFIK_IP: ${SITE_SUBNET:-10.213.77}.2
     # The host's docker group id (getent group docker), so the unprivileged
     # manager can use the socket. Socket access is root-equivalent on the host:
     # the bearer token in front of /mcp is what keeps it yours.
@@ -41,10 +43,38 @@ services:
       - uploads:/data/uploads
     ports:
       - "${MCP_PUBLISH:-127.0.0.1:8102}:8080"
-    networks: [wp-sandbox]
+    networks: [control]
     depends_on:
       mariadb:
         condition: service_healthy
+      # No site runs until the isolation rules are in place.
+      firewall:
+        condition: service_healthy
+
+  # Blocks sites from the host, your LAN and each other. See firewall.sh.
+  firewall:
+    image: ${WP_SANDBOX_IMAGE:-ghcr.io/keenanlk/wp-sandbox:latest}
+    container_name: wp-sandbox-firewall
+    restart: unless-stopped
+    entrypoint: ["/app/firewall.sh"]
+    command: []
+    user: "0:0"
+    network_mode: host
+    cap_drop: [ALL]
+    cap_add: [NET_ADMIN, NET_RAW]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: [/tmp, /run]
+    environment:
+      SITE_BRIDGE: wpsandbox0
+      TRAEFIK_IP: ${SITE_SUBNET:-10.213.77}.2
+      DB_IP: ${SITE_SUBNET:-10.213.77}.3
+    healthcheck:
+      test: ["CMD-SHELL", "test -n \"$$(find /tmp/ok -mmin -2 2>/dev/null)\""]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   mariadb:
     image: mariadb:11.4
@@ -54,7 +84,10 @@ services:
       MARIADB_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:?set DB_ROOT_PASSWORD in .env, or run ./setup.sh}
     volumes:
       - mariadb:/var/lib/mysql
-    networks: [wp-sandbox]
+    networks:
+      control:
+      sites:
+        ipv4_address: ${SITE_SUBNET:-10.213.77}.3
     healthcheck:
       test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
       interval: 10s
@@ -71,10 +104,10 @@ services:
     environment:
       TRAEFIK_PROVIDERS_DOCKER: "true"
       TRAEFIK_PROVIDERS_DOCKER_EXPOSEDBYDEFAULT: "false"
-      TRAEFIK_PROVIDERS_DOCKER_NETWORK: wp-sandbox
+      TRAEFIK_PROVIDERS_DOCKER_NETWORK: wp-sandbox-sites
       # Only ever route what this stack created: site containers, and the
       # manager itself in the TLS modes.
-      TRAEFIK_PROVIDERS_DOCKER_CONSTRAINTS: "Label(`wp-sandbox.managed`,`true`) || Label(`wp-sandbox.ingress`,`true`)"
+      TRAEFIK_PROVIDERS_DOCKER_CONSTRAINTS: "Label(`wp-sandbox.ingress`,`true`)"
       TRAEFIK_ENTRYPOINTS_WEB_ADDRESS: ":80"
       # In proxy/npm mode the proxy in front terminates TLS and sets
       # X-Forwarded-Proto; trust private ranges so WordPress sees https.
@@ -84,11 +117,27 @@ services:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     ports:
       - "${HTTP_PUBLISH:-80}:80"
-    networks: [wp-sandbox]
+    networks:
+      control:
+      sites:
+        ipv4_address: ${SITE_SUBNET:-10.213.77}.2
 
 networks:
-  wp-sandbox:
-    name: wp-sandbox
+  # Manager, MariaDB, Traefik.
+  control:
+    name: wp-sandbox-control
+  # Sites, plus the two things they may talk to, at fixed addresses so
+  # firewall.sh can name them. Containers here can't reach each other otherwise.
+  sites:
+    name: wp-sandbox-sites
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: wpsandbox0
+      com.docker.network.bridge.enable_icc: "false"
+    ipam:
+      config:
+        - subnet: ${SITE_SUBNET:-10.213.77}.0/24
+          ip_range: ${SITE_SUBNET:-10.213.77}.128/25
 
 volumes:
   mariadb:

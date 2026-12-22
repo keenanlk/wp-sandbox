@@ -1,3 +1,4 @@
+import { isIP } from 'node:net';
 import { z } from 'zod';
 
 const schema = z.object({
@@ -21,8 +22,32 @@ const schema = z.object({
   /** Scheme the outside world uses, in proxy/npm modes. direct and wildcard are always https. */
   PUBLIC_SCHEME: z.enum(['http', 'https']).default('https'),
 
-  /** Docker network shared by Traefik, MariaDB and every site. */
-  SITE_NETWORK: z.string().default('wp-sandbox'),
+  /**
+   * Who may open sites: addresses, CIDR ranges and hostnames (re-resolved every
+   * minute, for a home connection with dynamic DNS), comma separated. Everyone
+   * else gets a 403 before WordPress runs. Empty: nobody. "*": the whole internet.
+   */
+  ALLOWED_VISITORS: z
+    .string()
+    .default('')
+    .transform(s => s.split(',').map(v => v.trim()).filter(Boolean)),
+  /**
+   * Reverse proxies between the visitor and Traefik. Default: 0 when Traefik
+   * terminates TLS, 1 in proxy/npm modes. Too high lets visitors forge their address.
+   */
+  TRUSTED_PROXY_HOPS: z.coerce.number().int().min(0).max(5).optional(),
+
+  /** Docker network shared by Traefik, MariaDB and every site. The manager is not on it. */
+  SITE_NETWORK: z.string().default('wp-sandbox-sites'),
+  /** Traefik's fixed address on that network. */
+  TRAEFIK_IP: z.string().default('10.213.77.2'),
+  /** The manager as Traefik reaches it, over the control network. */
+  ACCESS_CHECK_URL: z.string().url().default('http://wp-sandbox:8080/internal/access'),
+  /** Public resolvers for sites: they can't reach a resolver on your LAN. */
+  SITE_DNS: z
+    .string()
+    .default('1.1.1.1,8.8.8.8')
+    .transform(s => s.split(',').map(v => v.trim()).filter(Boolean)),
   /**
    * PHP versions a site may run on. Each needs wordpress:php<v>-apache and
    * wordpress:cli-php<v> on Docker Hub; the default's images are pulled at
@@ -60,6 +85,8 @@ const schema = z.object({
   /** Where NPM should forward site traffic: Traefik's published address (host and port). */
   NPM_FORWARD_HOST: z.string().optional(),
   NPM_FORWARD_PORT: z.coerce.number().int().positive().default(80),
+  /** Id of a *.BASE_DOMAIN certificate already in NPM. Keeps site names out of public certificate logs. */
+  NPM_CERTIFICATE_ID: z.coerce.number().int().positive().optional(),
 
   /**
    * Plugin uploads. create_upload hands out a one-time PUT URL on UPLOAD_URL_BASE:
@@ -84,8 +111,9 @@ type Parsed = z.infer<typeof schema>;
 export type Ingress = NonNullable<Parsed['INGRESS']>;
 
 /** Parsed settings with the derived defaults filled in. */
-export type Config = Omit<Parsed, 'INGRESS' | 'UPLOAD_URL_BASE' | 'DEFAULT_ADMIN_EMAIL'> & {
+export type Config = Omit<Parsed, 'INGRESS' | 'TRUSTED_PROXY_HOPS' | 'UPLOAD_URL_BASE' | 'DEFAULT_ADMIN_EMAIL'> & {
   INGRESS: Ingress;
+  TRUSTED_PROXY_HOPS: number;
   UPLOAD_URL_BASE: string;
   DEFAULT_ADMIN_EMAIL: string;
 };
@@ -118,6 +146,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const ingress: Ingress = d.INGRESS ?? (hasNpm ? 'npm' : 'proxy');
   if (ingress === 'npm' && !hasNpm) problems.push('INGRESS=npm needs NPM_URL, NPM_EMAIL and NPM_PASSWORD');
   if (ingress === 'npm' && !d.NPM_FORWARD_HOST) problems.push("INGRESS=npm needs NPM_FORWARD_HOST: Traefik's address as NPM reaches it");
+  for (const v of d.ALLOWED_VISITORS) {
+    if (v === '*') continue;
+    const [addr, prefix, extra] = v.split('/');
+    const family = isIP(addr!);
+    const ok = family
+      ? extra === undefined && (prefix === undefined || (/^\d+$/.test(prefix) && Number(prefix) >= 1 && Number(prefix) <= (family === 4 ? 32 : 128)))
+      : /^(?=.*[a-z])[a-z0-9-]+(\.[a-z0-9-]+)+$/i.test(v);
+    if (!ok) problems.push(`ALLOWED_VISITORS: "${v}" is not an address, a CIDR range or a hostname`);
+  }
   const tls = traefikTls(ingress);
   const uploadBase = d.UPLOAD_URL_BASE ?? (tls ? `https://${d.BASE_DOMAIN}` : undefined);
   if (!uploadBase) {
@@ -127,6 +164,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     ...d,
     INGRESS: ingress,
+    TRUSTED_PROXY_HOPS: d.TRUSTED_PROXY_HOPS ?? (tls ? 0 : 1),
     PUBLIC_SCHEME: tls ? 'https' : d.PUBLIC_SCHEME,
     UPLOAD_URL_BASE: uploadBase!,
     DEFAULT_ADMIN_EMAIL: d.DEFAULT_ADMIN_EMAIL ?? `admin@${d.BASE_DOMAIN}`

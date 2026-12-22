@@ -17,6 +17,8 @@ export interface NpmConfig {
   /** Where NPM forwards site traffic: the Traefik entrypoint. */
   forwardHost: string;
   forwardPort: number;
+  /** An existing *.baseDomain certificate to use for every site instead of one each. */
+  certificateId?: number;
 }
 
 interface ProxyHost {
@@ -35,16 +37,27 @@ export class NpmError extends Error {}
 
 export class NpmClient {
   private token?: { value: string; expires: number };
+  private queue: Promise<unknown> = Promise.resolve();
 
   constructor(private cfg: NpmConfig) {}
 
   async probe(): Promise<void> {
     await this.login();
     await this.request('GET', '/api/nginx/proxy-hosts');
+    if (this.cfg.certificateId) {
+      const cert = await this.request<Certificate>('GET', `/api/nginx/certificates/${this.cfg.certificateId}`);
+      if (!cert.domain_names.includes(`*.${this.cfg.baseDomain}`)) {
+        throw new NpmError(`NPM_CERTIFICATE_ID ${this.cfg.certificateId} does not cover *.${this.cfg.baseDomain}`);
+      }
+    }
   }
 
   /** Proxy host + certificate for one site. Returns ids so they can be removed later. */
-  async publish(domain: string): Promise<{ hostId: number; certId: number }> {
+  publish(domain: string): Promise<{ hostId: number; certId: number | null }> {
+    return this.exclusive(() => this.doPublish(domain));
+  }
+
+  private async doPublish(domain: string): Promise<{ hostId: number; certId: number | null }> {
     this.assertOurs([domain]);
     // The host goes in first, without TLS, so NPM is already answering for the
     // name; HTTP-01 itself is served by NPM's own catch-all.
@@ -71,8 +84,18 @@ export class NpmClient {
       meta: { letsencrypt_agree: false, dns_challenge: false }
     });
 
-    let certId = 0;
+    // Only a certificate made here is recorded, so a shared one is never deleted.
+    let certId: number | null = null;
     try {
+      if (this.cfg.certificateId) {
+        await this.request('PUT', `/api/nginx/proxy-hosts/${host.id}`, {
+          certificate_id: this.cfg.certificateId,
+          ssl_forced: true,
+          http2_support: true
+        });
+        log.info('npm published', { domain, hostId: host.id, certId: 'shared' });
+        return { hostId: host.id, certId: null };
+      }
       const cert = await this.request<Certificate>(
         'POST',
         '/api/nginx/certificates',
@@ -87,7 +110,7 @@ export class NpmClient {
         http2_support: true
       });
     } catch (err) {
-      await this.unpublish(host.id, certId).catch(e => log.error('npm rollback failed', { domain, error: String(e) }));
+      await this.doUnpublish(host.id, certId).catch(e => log.error('npm rollback failed', { domain, error: String(e) }));
       throw err;
     }
     log.info('npm published', { domain, hostId: host.id, certId });
@@ -95,7 +118,11 @@ export class NpmClient {
   }
 
   /** Remove a site's proxy host and certificate. Missing ids are fine; foreign ones are refused. */
-  async unpublish(hostId: number | null, certId: number | null): Promise<void> {
+  unpublish(hostId: number | null, certId: number | null): Promise<void> {
+    return this.exclusive(() => this.doUnpublish(hostId, certId));
+  }
+
+  private async doUnpublish(hostId: number | null, certId: number | null): Promise<void> {
     if (hostId) {
       const host = await this.request<ProxyHost>('GET', `/api/nginx/proxy-hosts/${hostId}`).catch(notFound);
       if (host) {
@@ -111,6 +138,16 @@ export class NpmClient {
         await this.request('DELETE', `/api/nginx/certificates/${certId}`);
       }
     }
+  }
+
+  /**
+   * One change to NPM at a time. It doesn't lock against itself: certbot refuses
+   * to run twice at once, and a host being rewritten fails another's nginx test.
+   */
+  private exclusive<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.queue.then(fn);
+    this.queue = result.catch(() => {});
+    return result;
   }
 
   private assertOurs(names: string[]): void {

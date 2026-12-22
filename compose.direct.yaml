@@ -28,7 +28,7 @@ services:
     labels:
       wp-sandbox.ingress: "true"
       traefik.enable: "true"
-      traefik.docker.network: wp-sandbox
+      traefik.docker.network: wp-sandbox-control
       traefik.http.routers.wp-sandbox-manager.rule: Host(`${BASE_DOMAIN}`)
       traefik.http.routers.wp-sandbox-manager.entrypoints: websecure
       traefik.http.routers.wp-sandbox-manager.tls.certresolver: le
