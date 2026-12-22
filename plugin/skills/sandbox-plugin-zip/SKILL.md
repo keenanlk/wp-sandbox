@@ -1,11 +1,11 @@
 ---
 name: sandbox-plugin-zip
-description: Put a local WordPress plugin (a .zip, or a plugin folder to zip) onto a throwaway public wp-sandbox site, or update the plugin on an existing sandbox site. Use when the user wants to try, demo, share or hand-test their plugin build on a real public WordPress site, or asks for "a sandbox", "a test site" or "a staging WordPress" for a plugin they have locally.
+description: Put a local WordPress plugin (a .zip, or a plugin folder to zip) onto a throwaway wp-sandbox site, or update the plugin on an existing sandbox site. Use when the user wants to try, demo, share or hand-test their plugin build on a real WordPress site, or asks for "a sandbox", "a test site" or "a staging WordPress" for a plugin they have locally.
 ---
 
 # Put a local plugin on a sandbox site
 
-The wp-sandbox MCP server (tools `create_site`, `create_upload`, `install_plugin`, `wp_cli`, `list_sites`, `get_site`, `extend_site`, `delete_site`) runs throwaway public WordPress sites at `https://<slug>.<base domain>`. They are public on the internet and expire on their own (72 h by default, or `ttl_hours`). `create_site` and `get_site` return the site's URL and admin login; use those values, don't guess them.
+The wp-sandbox MCP server (tools `create_site`, `create_upload`, `install_plugin`, `wp_cli`, `list_sites`, `get_site`, `extend_site`, `delete_site`) runs throwaway WordPress sites at `https://<slug>.<base domain>`. Only the addresses the server owner listed (`ALLOWED_VISITORS`) can open them; a 403 "private test site" page names an address that isn't listed, and only the owner can add it, so tell the user instead of retrying. Sites can reach the public internet but nothing on the server's own network. They expire on their own (72 h by default, or `ttl_hours`). `create_site` and `get_site` return the site's URL and admin login; use those values, don't guess them.
 
 ## Ground rules
 
@@ -46,7 +46,8 @@ Give the user the site URL, the wp-admin URL, the login, the WordPress/PHP versi
 ## Versions
 
 - `php_version`: 7.4, 8.0, 8.1, 8.2, 8.3 (default), 8.4, 8.5.
-- `wp_version`: `latest` (default), a release like `6.4.3`, `6.5` (means 6.5.0), `6.8-RC1`, or `nightly`.
+- `wp_version`: `latest` (default), a release like `6.4.3`, `6.5` (means 6.5.0), `6.8-RC1`, or `nightly`. A named version is pinned (no core auto-updates).
+- `environment_type`: `local`, `development`, `staging` (default) or `production`; plugins read it with `wp_get_environment_type()` on WordPress 5.5+.
 - Oldest supported pair: WordPress 4.7 on PHP 7.4. Old WordPress on new PHP (e.g. 4.7 on 8.x) is not a real-world combination; don't create it unless asked.
 - To test across many versions at once, use the `version-matrix` skill.
 

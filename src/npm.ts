@@ -17,6 +17,8 @@ export interface NpmConfig {
   /** Where NPM forwards site traffic: the Traefik entrypoint. */
   forwardHost: string;
   forwardPort: number;
+  /** An existing *.baseDomain certificate to use for every site instead of one each. */
+  certificateId?: number;
 }
 
 interface ProxyHost {
@@ -35,16 +37,23 @@ export class NpmError extends Error {}
 
 export class NpmClient {
   private token?: { value: string; expires: number };
+  private certQueue: Promise<unknown> = Promise.resolve();
 
   constructor(private cfg: NpmConfig) {}
 
   async probe(): Promise<void> {
     await this.login();
     await this.request('GET', '/api/nginx/proxy-hosts');
+    if (this.cfg.certificateId) {
+      const cert = await this.request<Certificate>('GET', `/api/nginx/certificates/${this.cfg.certificateId}`);
+      if (!cert.domain_names.includes(`*.${this.cfg.baseDomain}`)) {
+        throw new NpmError(`NPM_CERTIFICATE_ID ${this.cfg.certificateId} does not cover *.${this.cfg.baseDomain}`);
+      }
+    }
   }
 
   /** Proxy host + certificate for one site. Returns ids so they can be removed later. */
-  async publish(domain: string): Promise<{ hostId: number; certId: number }> {
+  async publish(domain: string): Promise<{ hostId: number; certId: number | null }> {
     this.assertOurs([domain]);
     // The host goes in first, without TLS, so NPM is already answering for the
     // name; HTTP-01 itself is served by NPM's own catch-all.
@@ -71,14 +80,26 @@ export class NpmClient {
       meta: { letsencrypt_agree: false, dns_challenge: false }
     });
 
-    let certId = 0;
+    // Only a certificate made here is recorded, so a shared one is never deleted.
+    let certId: number | null = null;
     try {
-      const cert = await this.request<Certificate>(
-        'POST',
-        '/api/nginx/certificates',
-        // NPM 2.15+ takes no email: it uses the Let's Encrypt account it already has.
-        { provider: 'letsencrypt', nice_name: domain, domain_names: [domain], meta: { dns_challenge: false } },
-        180_000
+      if (this.cfg.certificateId) {
+        await this.request('PUT', `/api/nginx/proxy-hosts/${host.id}`, {
+          certificate_id: this.cfg.certificateId,
+          ssl_forced: true,
+          http2_support: true
+        });
+        log.info('npm published', { domain, hostId: host.id, certId: 'shared' });
+        return { hostId: host.id, certId: null };
+      }
+      const cert = await this.oneAtATime(() =>
+        this.request<Certificate>(
+          'POST',
+          '/api/nginx/certificates',
+          // NPM 2.15+ takes no email: it uses the Let's Encrypt account it already has.
+          { provider: 'letsencrypt', nice_name: domain, domain_names: [domain], meta: { dns_challenge: false } },
+          180_000
+        )
       );
       certId = cert.id;
       await this.request('PUT', `/api/nginx/proxy-hosts/${host.id}`, {
@@ -111,6 +132,13 @@ export class NpmClient {
         await this.request('DELETE', `/api/nginx/certificates/${certId}`);
       }
     }
+  }
+
+  /** NPM runs certbot per request, and certbot refuses to run twice at once. */
+  private oneAtATime<T>(fn: () => Promise<T>): Promise<T> {
+    const result = this.certQueue.then(fn);
+    this.certQueue = result.catch(() => {});
+    return result;
   }
 
   private assertOurs(names: string[]): void {

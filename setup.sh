@@ -46,6 +46,14 @@ ask BASE_DOMAIN "Base domain for sites (e.g. sandbox.example.com)" ""
 ask INGRESS "Ingress mode: direct, wildcard or proxy" "direct"
 case $INGRESS in direct|wildcard|proxy) ;; *) echo "Unknown mode '$INGRESS'." >&2; exit 1 ;; esac
 
+echo
+echo "Only addresses you list can open the sites (IPs, CIDR ranges or hostnames, comma"
+echo "separated; add servers that must reach them). Old WordPress versions are hacked"
+echo "within minutes of going public, so don't use * (everyone) lightly."
+ssh_ip=${SSH_CLIENT:-}; ssh_ip=${ssh_ip%% *}
+ask ALLOWED_VISITORS "Allowed visitors" "$ssh_ip"
+[[ -n $ALLOWED_VISITORS ]] || echo "None listed: nobody can open sites until you set ALLOWED_VISITORS in .env."
+
 DOCKER_GID=${DOCKER_GID:-$(getent group docker 2>/dev/null | cut -d: -f3 || true)}
 if [[ -z $DOCKER_GID ]]; then
   DOCKER_GID=$(stat -c %g /var/run/docker.sock 2>/dev/null || stat -f %g /var/run/docker.sock)
@@ -90,6 +98,8 @@ cat > .env <<EOF
 COMPOSE_FILE=$compose_file
 INGRESS=$INGRESS
 BASE_DOMAIN=$BASE_DOMAIN
+# Who may open sites: IPs, CIDR ranges, hostnames. Everyone else gets a 403.
+ALLOWED_VISITORS=$ALLOWED_VISITORS
 ${extra}MCP_PUBLISH=$mcp_publish
 DOCKER_GID=$DOCKER_GID
 

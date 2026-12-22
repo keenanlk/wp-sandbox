@@ -33,6 +33,7 @@ export interface CreateSiteInput {
   /** wordpress.org slugs, URLs to plugin zips, or "upload:<id>". Installed and activated in order. */
   plugins?: string[];
   debug?: boolean;
+  environmentType?: EnvironmentType;
   note?: string;
   /** WordPress release to install; omitted or "latest" keeps what the image ships. */
   wpVersion?: string;
@@ -66,6 +67,9 @@ export interface CliResult {
   exitCode: number;
   output: string;
 }
+
+export const ENVIRONMENT_TYPES = ['local', 'development', 'staging', 'production'] as const;
+export type EnvironmentType = (typeof ENVIRONMENT_TYPES)[number];
 
 export class SiteManager {
   private docker = new Docker({ socketPath: '/var/run/docker.sock' });
@@ -175,7 +179,13 @@ export class SiteManager {
     try {
       const dbPassword = randomPassword(24);
       await this.db.create(dbName(slug), dbPassword);
-      const env = this.siteEnv(slug, dbPassword, input.debug ?? false);
+      const env = this.siteEnv(slug, dbPassword, {
+        debug: input.debug ?? false,
+        environmentType: input.environmentType ?? 'staging',
+        // Asking for a release means testing that release; left alone, WordPress
+        // updates itself to the current one within minutes.
+        pinCore: Boolean(input.wpVersion && input.wpVersion !== 'latest')
+      });
 
       await this.ensureImage(siteImage(php));
       await this.ensureImage(cliImage(php));
@@ -185,7 +195,7 @@ export class SiteManager {
         Env: env,
         Labels: this.labels(slug),
         HostConfig: {
-          NetworkMode: this.config.SITE_NETWORK,
+          ...this.siteNetworking(slug),
           RestartPolicy: { Name: 'unless-stopped' },
           // A test site has no business eating the box.
           Memory: 512 * 1024 * 1024,
@@ -346,35 +356,72 @@ export class SiteManager {
     return Math.min(h, this.config.MAX_TTL_HOURS);
   }
 
+  /** Shared by the site and its wp-cli runs. */
+  private siteNetworking(slug: string): { NetworkMode: string; Dns: string[]; ExtraHosts?: string[] } {
+    return {
+      NetworkMode: this.config.SITE_NETWORK,
+      Dns: this.config.SITE_DNS,
+      // The host is off limits to sites, so with TLS on Traefik a site finds its
+      // own URL (wp-cron) at Traefik directly instead of at the public address.
+      ...(traefikTls(this.config.INGRESS) ? { ExtraHosts: [`${slug}.${this.config.BASE_DOMAIN}:${this.config.TRAEFIK_IP}`] } : {})
+    };
+  }
+
+  /** Current address of the site served at a hostname, if there is one. */
+  async addressOf(host: string): Promise<string | undefined> {
+    const suffix = `.${this.config.BASE_DOMAIN}`;
+    if (!host.endsWith(suffix)) return undefined;
+    const slug = host.slice(0, -suffix.length);
+    if (!/^[a-z0-9-]+$/.test(slug)) return undefined;
+    try {
+      const info = await this.docker.getContainer(containerName(slug)).inspect();
+      return info.NetworkSettings.Networks[this.config.SITE_NETWORK]?.IPAddress || undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   private labels(slug: string): Record<string, string> {
     const router = `wps-${slug}`;
     return {
       [MANAGED_LABEL]: 'true',
       [SLUG_LABEL]: slug,
+      // Traefik only serves containers with this label. Sites from 0.1.0 lack it
+      // and have no visitor check, so they stop being served after an upgrade.
+      'wp-sandbox.ingress': 'true',
       'traefik.enable': 'true',
       'traefik.docker.network': this.config.SITE_NETWORK,
       [`traefik.http.routers.${router}.rule`]: `Host(\`${slug}.${this.config.BASE_DOMAIN}\`)`,
+      [`traefik.http.routers.${router}.middlewares`]: `${router}-access`,
+      [`traefik.http.middlewares.${router}-access.forwardauth.address`]: this.config.ACCESS_CHECK_URL,
+      // Only a proxy in front of Traefik gives X-Forwarded-For meaning.
+      [`traefik.http.middlewares.${router}-access.forwardauth.trustForwardHeader`]: String(!traefikTls(this.config.INGRESS)),
       [`traefik.http.services.${router}.loadbalancer.server.port`]: '80',
       ...traefikRouterTls(router, this.config)
     };
   }
 
-  private siteEnv(slug: string, dbPassword: string, debug: boolean): string[] {
+  private siteEnv(
+    slug: string,
+    dbPassword: string,
+    opts: { debug: boolean; environmentType: EnvironmentType; pinCore: boolean }
+  ): string[] {
     const url = this.siteUrl(slug);
     // The official wp-config-docker.php already honours X-Forwarded-Proto,
     // so only the canonical URL needs pinning here.
     const extra = [
       `define('WP_HOME', '${url}');`,
       `define('WP_SITEURL', '${url}');`,
-      `define('WP_ENVIRONMENT_TYPE', 'staging');`,
-      `define('DISALLOW_FILE_EDIT', false);`
+      `define('WP_ENVIRONMENT_TYPE', '${opts.environmentType}');`,
+      `define('DISALLOW_FILE_EDIT', false);`,
+      ...(opts.pinCore ? [`define('WP_AUTO_UPDATE_CORE', false);`] : [])
     ].join('\n');
     return [
       `WORDPRESS_DB_HOST=${this.config.DB_HOST}`,
       `WORDPRESS_DB_NAME=${dbName(slug)}`,
       `WORDPRESS_DB_USER=${dbName(slug)}`,
       `WORDPRESS_DB_PASSWORD=${dbPassword}`,
-      `WORDPRESS_DEBUG=${debug ? '1' : ''}`,
+      `WORDPRESS_DEBUG=${opts.debug ? '1' : ''}`,
       `WORDPRESS_CONFIG_EXTRA=${extra}`
     ];
   }
@@ -485,7 +532,7 @@ export class SiteManager {
       WorkingDir: '/var/www/html',
       Labels: { [MANAGED_LABEL]: 'true', [SLUG_LABEL]: slug, 'wp-sandbox.role': 'cli' },
       HostConfig: {
-        NetworkMode: this.config.SITE_NETWORK,
+        ...this.siteNetworking(slug),
         VolumesFrom: [containerName(slug)],
         // Uploaded plugin zips, read-only, for `wp plugin install /uploads/<id>.zip`.
         Binds: [`${this.config.UPLOAD_VOLUME}:${CLI_UPLOAD_MOUNT}:ro`],

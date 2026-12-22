@@ -1,6 +1,7 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { timingSafeEqual } from 'node:crypto';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
+import { VisitorAccess } from './access.js';
 import { loadConfig, type Config } from './config.js';
 import { SiteDatabases } from './db.js';
 import { log, setLogLevel } from './logger.js';
@@ -55,7 +56,8 @@ async function main(): Promise<void> {
           password: config.NPM_PASSWORD,
           baseDomain: config.BASE_DOMAIN,
           forwardHost: config.NPM_FORWARD_HOST,
-          forwardPort: config.NPM_FORWARD_PORT
+          forwardPort: config.NPM_FORWARD_PORT,
+          certificateId: config.NPM_CERTIFICATE_ID
         })
       : undefined;
   log.info('ingress', { mode: config.INGRESS, uploadUrlBase: config.UPLOAD_URL_BASE });
@@ -69,6 +71,9 @@ async function main(): Promise<void> {
     die(`Startup check failed.\n  ${err instanceof Error ? err.message : String(err)}`);
   }
 
+  const access = new VisitorAccess(config, host => sites.addressOf(host));
+  await access.start();
+
   const app = express();
   app.disable('x-powered-by');
 
@@ -80,6 +85,9 @@ async function main(): Promise<void> {
       res.status(503).json({ status: 'degraded', reason: 'database unreachable' });
     }
   });
+
+  // Traefik asks here before passing any request to a site.
+  app.all('/internal/access', access.handler);
 
   // One-time plugin upload URLs from create_upload. The 64-hex token in the
   // path is the credential; it is single-use and expires in minutes. Only

@@ -4,13 +4,13 @@ import { fileURLToPath } from 'node:url';
 import { RESOURCE_MIME_TYPE, registerAppResource, registerAppTool } from '@modelcontextprotocol/ext-apps/server';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { SiteError, WP_VERSION_RE, type SiteManager } from './sites.js';
+import { ENVIRONMENT_TYPES, SiteError, WP_VERSION_RE, type SiteManager } from './sites.js';
 import type { UploadStore } from './uploads.js';
 
 /** Advertised to callers; the server still checks against PHP_VERSIONS from its config. */
 const PHP_CHOICES = ['7.4', '8.0', '8.1', '8.2', '8.3', '8.4', '8.5'] as const;
 
-export const SERVER_INFO = { name: 'wp-sandbox', version: '0.4.0' };
+export const SERVER_INFO = { name: 'wp-sandbox', version: '0.5.0' };
 
 /** MCP App view for list_sites: the sites and their logins, rendered inline in the chat. */
 const SITES_VIEW_URI = 'ui://wp-sandbox/sites.html';
@@ -39,7 +39,8 @@ export function createMcpServer(sites: SiteManager, uploads: UploadStore): McpSe
   const server = new McpServer(SERVER_INFO, {
     instructions:
       'Throwaway WordPress sites for plugin testing. create_site returns the URL and admin login; ' +
-      'sites expire on their own (default 72h) unless extended. Use wp_cli for anything inside a site ' +
+      'sites expire on their own (default 72h) unless extended. Only the visitor addresses the server owner listed can open a site; ' +
+      'a 403 "private test site" page means the address it names is not listed, and only the owner can add it (ALLOWED_VISITORS). Use wp_cli for anything inside a site ' +
       '(install a plugin version, change options, create users). Delete sites when done. ' +
       'To install a local plugin zip: create_upload, then send the file with the returned curl command ' +
       '(never pass file contents through a tool call), then install_plugin or create_site with plugins ["upload:<id>"].'
@@ -56,7 +57,7 @@ export function createMcpServer(sites: SiteManager, uploads: UploadStore): McpSe
         title: z.string().max(200).optional(),
         admin_user: z.string().regex(/^[A-Za-z0-9_.@-]{3,60}$/).optional().describe('Default "admin".'),
         admin_email: z.string().email().optional(),
-        admin_password: z.string().min(8).max(100).optional().describe('Default: the server\'s configured default, else a random password. The result always includes the password in use. Sites are public.'),
+        admin_password: z.string().min(8).max(100).optional().describe('Default: the server\'s configured default, else a random password. The result always includes the password in use.'),
         ttl_hours: z.number().positive().optional().describe('Hours until automatic deletion. Default 72.'),
         plugins: z
           .array(z.string().min(1))
@@ -67,11 +68,15 @@ export function createMcpServer(sites: SiteManager, uploads: UploadStore): McpSe
           .string()
           .regex(WP_VERSION_RE, 'Use "latest", "nightly", or a release like 6.4, 6.4.3 or 6.8-RC1.')
           .optional()
-          .describe('WordPress release, e.g. "6.4.3", "6.5" (means 6.5.0), "6.8-RC1", "nightly". Default: latest.'),
+          .describe('WordPress release, e.g. "6.4.3", "6.5" (means 6.5.0), "6.8-RC1", "nightly". Default: latest. A version you name is pinned: core auto-updates are off, so it stays on exactly that release.'),
         php_version: z
           .enum(PHP_CHOICES)
           .optional()
           .describe('PHP version the site runs on. Default 8.3. Oldest tested pair: wp_version 4.7 with php_version 7.4.'),
+        environment_type: z
+          .enum(ENVIRONMENT_TYPES)
+          .optional()
+          .describe('WP_ENVIRONMENT_TYPE, which plugins read with wp_get_environment_type() (WordPress 5.5+). Default "staging".'),
         debug: z.boolean().optional().describe('Turn on WP_DEBUG.'),
         note: z.string().max(1000).optional().describe('Free text kept with the site, e.g. what it is testing.')
       }
@@ -86,6 +91,7 @@ export function createMcpServer(sites: SiteManager, uploads: UploadStore): McpSe
           adminPassword: a.admin_password,
           ttlHours: a.ttl_hours,
           plugins: a.plugins,
+          environmentType: a.environment_type,
           debug: a.debug,
           note: a.note,
           wpVersion: a.wp_version,

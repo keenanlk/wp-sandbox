@@ -120,7 +120,7 @@ export class SiteDatabases {
     )`);
   }
 
-  async setNpm(slug: string, hostId: number, certId: number): Promise<void> {
+  async setNpm(slug: string, hostId: number, certId: number | null): Promise<void> {
     await this.pool.query(`UPDATE \`${META_DB}\`.sites SET npm_host_id = ?, npm_cert_id = ? WHERE slug = ?`, [hostId, certId, slug]);
   }
 

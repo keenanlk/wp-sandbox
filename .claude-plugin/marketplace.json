@@ -9,7 +9,7 @@
     {
       "name": "wp-sandbox",
       "description": "Throwaway WordPress sites for plugin testing: the MCP connection to your wp-sandbox server, plus skills for loading a local plugin zip and testing it across WordPress/PHP versions.",
-      "version": "0.1.0",
+      "version": "0.2.0",
       "author": {
         "name": "Keenan Kaufman"
       },
