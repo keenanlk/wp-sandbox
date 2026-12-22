@@ -367,18 +367,13 @@ export class SiteManager {
     };
   }
 
-  /** Current address of the site served at a hostname, if there is one. */
-  async addressOf(host: string): Promise<string | undefined> {
+  /** Whether an address belongs to the site served at a hostname: its container, or a wp-cli run for it. */
+  async isOwnAddress(host: string, ip: string): Promise<boolean> {
     const suffix = `.${this.config.BASE_DOMAIN}`;
-    if (!host.endsWith(suffix)) return undefined;
-    const slug = host.slice(0, -suffix.length);
-    if (!/^[a-z0-9-]+$/.test(slug)) return undefined;
-    try {
-      const info = await this.docker.getContainer(containerName(slug)).inspect();
-      return info.NetworkSettings.Networks[this.config.SITE_NETWORK]?.IPAddress || undefined;
-    } catch {
-      return undefined;
-    }
+    const slug = host.endsWith(suffix) ? host.slice(0, -suffix.length) : '';
+    if (!/^[a-z0-9-]+$/.test(slug)) return false;
+    const own = await this.docker.listContainers({ filters: { label: [`${MANAGED_LABEL}=true`, `${SLUG_LABEL}=${slug}`] } });
+    return own.some(c => c.NetworkSettings?.Networks?.[this.config.SITE_NETWORK]?.IPAddress === ip);
   }
 
   private labels(slug: string): Record<string, string> {

@@ -25,8 +25,8 @@ export class VisitorAccess {
 
   constructor(
     private readonly config: Config,
-    /** The address of a site's own container, for WordPress calling itself (wp-cron). */
-    private readonly siteAddress: (host: string) => Promise<string | undefined>
+    /** Whether an address is the site's own, for WordPress calling itself (wp-cron). */
+    private readonly isOwnAddress: (host: string, ip: string) => Promise<boolean>
   ) {
     this.open = config.ALLOWED_VISITORS.includes('*');
     for (const entry of config.ALLOWED_VISITORS) {
@@ -81,7 +81,7 @@ export class VisitorAccess {
     const ip = this.clientIp(req.get('x-forwarded-for'));
     if (ip && this.allows(ip)) return void res.status(204).end();
     // With TLS on Traefik a site reaches its own URL directly, from its own container address.
-    if (ip && traefikTls(this.config.INGRESS) && ip === (await this.siteAddress(req.get('x-forwarded-host') ?? ''))) {
+    if (ip && traefikTls(this.config.INGRESS) && (await this.isOwnAddress(req.get('x-forwarded-host') ?? '', ip))) {
       return void res.status(204).end();
     }
     log.debug('visitor refused', { ip, host: req.get('x-forwarded-host') });

@@ -71,7 +71,7 @@ async function main(): Promise<void> {
     die(`Startup check failed.\n  ${err instanceof Error ? err.message : String(err)}`);
   }
 
-  const access = new VisitorAccess(config, host => sites.addressOf(host));
+  const access = new VisitorAccess(config, (host, ip) => sites.isOwnAddress(host, ip));
   await access.start();
 
   const app = express();
