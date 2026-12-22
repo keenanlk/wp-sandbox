@@ -40,7 +40,8 @@ check 'site cannot reach another site through Traefik' \
 check 'site cannot reach cloud metadata' "$(inside 169.254.169.254 80)" blocked
 check 'site can call its own URL (WP-Cron)' \
   "$(docker exec wps-one curl -ks -m 10 -o /dev/null -w '%{http_code}' https://one.sandbox.example.com/wp-cron.php || true)" 200
-check 'wp-cli can call its own site' "$(tool wp_cli '{"slug":"one","args":["cron","test"]}' | jq -r '"\(.exitCode) \(.output)"')" '0 Success: WP-Cron spawning is working as expected.'
+check 'wp-cli can call its own site' \
+  "$(tool wp_cli '{"slug":"one","args":["eval","echo wp_remote_retrieve_response_code(wp_remote_get(home_url(), [\"timeout\" => 20, \"sslverify\" => false]));"]}' | jq -r .output | tail -1)" 200
 check 'named version is pinned' "$(tool wp_cli '{"slug":"one","args":["config","get","WP_AUTO_UPDATE_CORE"]}' | jq -r .exitCode)" 0
 check 'version is the one asked for' "$(tool wp_cli '{"slug":"one","args":["core","version"]}' | jq -r .output)" 6.5
 check 'environment type' "$(tool wp_cli '{"slug":"one","args":["eval","echo wp_get_environment_type();"]}' | jq -r .output)" production
